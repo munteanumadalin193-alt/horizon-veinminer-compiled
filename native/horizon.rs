@@ -1,4 +1,4 @@
-// Native adapter for Horizon 028f60881678a9a0e3e198f693a82858fa475c76.
+// Native adapter for Horizon PE iOS v1.1.1 (8973ff002e2cb188572114cfef0a724ea9c02244).
 use super::{Game, Result};
 mod engine {
     include!("veinminer_engine.rs");
@@ -13,6 +13,27 @@ pub(super) struct State {
 
 thread_local! {
     static STATES: std::cell::RefCell<std::collections::BTreeMap<std::path::PathBuf, State>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    // Re-entrant player-mining calls are the ordinary path for vein blocks.
+    static ACTIVE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct ActiveMining;
+
+impl ActiveMining {
+    fn enter() -> Self {
+        ACTIVE_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for ActiveMining {
+    fn drop(&mut self) {
+        ACTIVE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn active_mining() -> bool {
+    ACTIVE_DEPTH.with(|depth| depth.get() != 0)
 }
 fn with_state<T>(game: &mut Game<'_>, run: impl FnOnce(&mut Game<'_>, &mut State) -> T) -> T {
     struct Lease {
@@ -119,7 +140,6 @@ impl Host for Native<'_, '_> {
             .is_some_and(|p| p.health.food.food > 0 || p.health.food.saturation > 0.0)
     }
     fn mine(&mut self, p: Position, preserve: bool) -> Result<bool> {
-        let before = self.block(p);
         let held = preserve.then(|| self.game.inventory[self.game.selected].clone());
         // Temporarily remove pre-existing damage, then restore damage (and a tool
         // destroyed by this one operation) without changing other mining effects.
@@ -134,8 +154,9 @@ impl Host for Native<'_, '_> {
                 _ => {}
             }
         }
-        result?;
-        Ok(before.is_some() && self.block(p) != before)
+        // Horizon PE 1.1.1 returns whether the block was actually removed.
+        let removed = result?;
+        Ok(removed)
     }
     fn exhaust(&mut self, amount: f32) {
         if amount > 0.0
@@ -146,7 +167,12 @@ impl Host for Native<'_, '_> {
     }
 }
 impl Game<'_> {
-    pub(super) fn veinminer_break_block(&mut self, pos: Position) -> Result<()> {
+    /// Whether this call is already mining a vein. Nested calls execute Horizon's body.
+    pub(super) fn veinminer_is_active(&self) -> bool {
+        active_mining()
+    }
+
+    pub(super) fn veinminer_break_block(&mut self, pos: Position) -> Result<bool> {
         with_state(self, |game, state| {
             if state.config.is_none() {
                 state.config = Some(load_config().unwrap_or_else(|error| {
@@ -157,10 +183,11 @@ impl Game<'_> {
                 }));
             }
             let config = state.config.as_ref().unwrap();
+            let _active = ActiveMining::enter();
             state
                 .runtime
                 .mine(&mut Native { game }, config, pos)
-                .map(|_| ())
+                .map(|report| report.origin_broken)
         })
     }
     pub(super) fn veinminer_command(&mut self, command: &str) -> Option<bool> {
