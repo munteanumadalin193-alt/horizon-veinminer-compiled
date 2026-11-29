@@ -76,8 +76,31 @@ jobs:
           python3 tools/bundle.py --check
           python3 tools/package.py
 
+      - name: Fetch the pinned Horizon Mixins source mirror
+        working-directory: horizon-pe
+        run: |
+          set -euo pipefail
+          # The target source pins this exact commit. The upstream endpoint did not serve
+          # it to CI, so fetch the same immutable Git commit from a public mirror.
+          git clone --filter=blob:none https://github.com/Akirabane/horizon-mixins "$RUNNER_TEMP/horizon-mixins"
+          git -C "$RUNNER_TEMP/horizon-mixins" checkout 5a64af938ec86b00d53d16a408aabc0038fb3e57
+          test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD)" = "5a64af938ec86b00d53d16a408aabc0038fb3e57"
+          test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD^{tree})" = "1aa65935448bae72719c7a02b503a4216593fbd1"
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("packaging/ios/native_stage.sh")
+          source = path.read_text()
+          old = "MIXINS_GIT=https://github.com/horizon-rust/horizon-mixins"
+          new = "MIXINS_GIT=file://$RUNNER_TEMP/horizon-mixins"
+          if source.count(old) != 1:
+              raise SystemExit("native_stage.sh no longer has its expected Mixins URL")
+          path.write_text(source.replace(old, new))
+          PY
+
       - name: Apply the native mixins to the 1.1.1 source
         working-directory: horizon-pe
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
         run: |
           set -euo pipefail
           bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
