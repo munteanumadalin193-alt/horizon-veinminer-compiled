@@ -53,7 +53,6 @@ jobs:
       - name: Package and stage the Veinminer source bundle
         run: |
           set -euo pipefail
-          python3 tools/package.py
           mkdir -p horizon-pe/native-mods/veinminer/mixins
           cp -R mixins/veinminer horizon-pe/native-mods/veinminer/mixins/veinminer
           printf '{"projects":[]}\n' > "$RUNNER_TEMP/native-index.json"
@@ -67,6 +66,15 @@ jobs:
       - name: Install Horizon PE's pinned Rust toolchain
         working-directory: horizon-pe
         run: bash tools/ci/rustup_install.sh --profile minimal --component clippy --target "$IOS_TARGET"
+
+      - name: Test and package Veinminer source
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          cargo test --locked
+          rustfmt --edition 2024 --check native/horizon.rs
+          python3 tools/bundle.py --check
+          python3 tools/package.py
 
       - name: Apply the native mixins to the 1.1.1 source
         working-directory: horizon-pe
