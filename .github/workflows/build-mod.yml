@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           # The target source pins this exact commit. The upstream endpoint did not serve
           # it to CI, so fetch the same immutable Git commit from a public mirror.
-          git clone --filter=blob:none https://github.com/Akirabane/horizon-mixins "$RUNNER_TEMP/horizon-mixins"
+          git clone https://github.com/Akirabane/horizon-mixins "$RUNNER_TEMP/horizon-mixins"
           git -C "$RUNNER_TEMP/horizon-mixins" checkout 5a64af938ec86b00d53d16a408aabc0038fb3e57
           test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD)" = "5a64af938ec86b00d53d16a408aabc0038fb3e57"
           test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD^{tree})" = "1aa65935448bae72719c7a02b503a4216593fbd1"
