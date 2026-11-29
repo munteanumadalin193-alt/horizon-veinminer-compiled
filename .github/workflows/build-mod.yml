@@ -1,0 +1,31 @@
+name: Build Vein Miner package
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package .hnmod
+        run: python3 tools/package.py
+
+      - name: Upload .hnmod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veinminer-hnmod
+          path: target/*.hnmod
+          if-no-files-found: error
+          retention-days: 14
