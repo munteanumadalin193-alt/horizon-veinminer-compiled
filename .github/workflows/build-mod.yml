@@ -103,6 +103,13 @@ jobs:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("packaging/ios/native_stage.sh")
+          text = path.read_text()
+          text = text.replace('echo "native_stage: the mods are in $source"', ':')
+          path.write_text(text)
+          PY
           bash -x packaging/ios/native_stage.sh "$PWD" "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
 
       - name: Compile the iOS game with Veinminer
