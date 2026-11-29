@@ -266,6 +266,8 @@ pub struct Hit {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Whether Horizon's ordinary player-mining path removed the originally clicked block.
+    pub origin_broken: bool,
     pub planned: usize,
     pub extra_broken: usize,
     pub changed: usize,
@@ -372,7 +374,8 @@ impl Runtime {
             ..Report::default()
         };
         // The original click always follows Horizon's original behavior, even if the mod is off.
-        if !host.mine(origin, false)? || hits.len() <= 1 {
+        report.origin_broken = host.mine(origin, false)?;
+        if !report.origin_broken || hits.len() <= 1 {
             return Ok(report);
         }
         let Some((settings, _)) = action else {
