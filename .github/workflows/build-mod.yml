@@ -1,31 +1,153 @@
-name: Build Vein Miner package
+name: Build Veinminer for Horizon PE iOS 1.1.1
 
 on:
   push:
+    branches:
+      - compat/horizon-pe-1.1.1
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  package:
-    runs-on: ubuntu-latest
+  build-ios:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      IOS_TARGET: aarch64-apple-ios
+      HORIZON_PE_COMMIT: 8973ff002e2cb188572114cfef0a724ea9c02244
+      HORIZON_TELEMETRY_URL: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Veinminer
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the exact Horizon PE 1.1.1 source
+        uses: actions/checkout@v4
+        with:
+          repository: shopifygav222/horizon-pocket-edition-ios
+          ref: 8973ff002e2cb188572114cfef0a724ea9c02244
+          path: horizon-pe
+          persist-credentials: false
+
+      - name: Check the source pin
+        working-directory: horizon-pe
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$HORIZON_PE_COMMIT"
+          echo "Building Horizon PE source $actual"
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Package .hnmod
-        run: python3 tools/package.py
+      - name: Package and stage the Veinminer source bundle
+        run: |
+          set -euo pipefail
+          python3 tools/package.py
+          mkdir -p horizon-pe/native-mods/veinminer/mixins
+          cp -R mixins/veinminer horizon-pe/native-mods/veinminer/mixins/veinminer
+          printf '{"projects":[]}\n' > "$RUNNER_TEMP/native-index.json"
+          (
+            cd horizon-pe
+            python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/native-index.json" "$RUNNER_TEMP/native" veinminer
+            python3 tools/ios_native_mods.py info "$RUNNER_TEMP/native" "$HORIZON_PE_COMMIT" > "$RUNNER_TEMP/native-mods.json"
+            python3 tools/ios_native_mods.py names "$RUNNER_TEMP/native"
+          )
 
-      - name: Upload .hnmod artifact
+      - name: Install Horizon PE's pinned Rust toolchain
+        working-directory: horizon-pe
+        run: bash tools/ci/rustup_install.sh --profile minimal --component clippy --target "$IOS_TARGET"
+
+      - name: Apply the native mixins to the 1.1.1 source
+        working-directory: horizon-pe
+        run: |
+          set -euo pipefail
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
+
+      - name: Compile the iOS game with Veinminer
+        working-directory: horizon-pe
+        env:
+          HORIZON_IOS_PUBLIC: "1"
+          HORIZON_IOS_BUILD_COMMIT: 8973ff002e2cb188572114cfef0a724ea9c02244
+        run: |
+          set -euo pipefail
+          cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game 2>&1 | tee "$RUNNER_TEMP/cargo-build.log"
+          test -x "target/$IOS_TARGET/release/horizon-ios-game"
+
+      - name: Set up Java for the Horizon PE game assets
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Prepare the game assets
+        working-directory: horizon-pe
+        run: |
+          set -euo pipefail
+          hdiutil create -size 16g -fs 'Case-sensitive APFS' -volname HorizonPEPrep -type SPARSE "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+          hdiutil attach "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+          python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+            --minecraft .local/ios-cache/minecraft --work /Volumes/HorizonPEPrep/work
+
+      - name: Bundle the unsigned Horizon PE IPA
+        working-directory: horizon-pe
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd packaging/ios && xcodegen generate)
+          HORIZON_GAME_PREBUILT=1 xcodebuild -project packaging/ios/HorizonPE.xcodeproj \
+            -target HorizonPE -configuration Release -sdk iphoneos -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CONFIGURATION_BUILD_DIR="$PWD/build-ios" \
+            build > "$RUNNER_TEMP/xcode-build.log" 2>&1 || {
+              tail -100 "$RUNNER_TEMP/xcode-build.log"
+              exit 1
+            }
+          app=build-ios/HorizonPE.app
+          test -x "$app/HorizonPE"
+          cp "$RUNNER_TEMP/native-mods.json" "$app/native-mods.json"
+          rm -rf game
+          mkdir -p game/Payload
+          cp -a "$app" game/Payload/
+          (cd game && zip -qry ../HorizonPE-1.1.1-Veinminer.ipa Payload)
+          ls -lh HorizonPE-1.1.1-Veinminer.ipa
+
+      - name: Upload the Veinminer source bundle
         uses: actions/upload-artifact@v4
         with:
-          name: veinminer-hnmod
-          path: target/*.hnmod
-          if-no-files-found: error
+          name: veinminer-0.3.3-hnmod
+          path: target/veinminer-0.3.3.hnmod
           retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload the compiled Horizon PE app
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-pe-1.1.1-veinminer-ipa
+          path: horizon-pe/HorizonPE-1.1.1-Veinminer.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Preserve build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: veinminer-build-diagnostics
+          path: |
+            ${{ runner.temp }}/native-stage.log
+            ${{ runner.temp }}/cargo-build.log
+            ${{ runner.temp }}/xcode-build.log
+          retention-days: 7
+          if-no-files-found: ignore
