@@ -86,16 +86,7 @@ jobs:
           git -C "$RUNNER_TEMP/horizon-mixins" checkout 5a64af938ec86b00d53d16a408aabc0038fb3e57
           test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD)" = "5a64af938ec86b00d53d16a408aabc0038fb3e57"
           test "$(git -C "$RUNNER_TEMP/horizon-mixins" rev-parse HEAD^{tree})" = "1aa65935448bae72719c7a02b503a4216593fbd1"
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("packaging/ios/native_stage.sh")
-          source = path.read_text()
-          old = "MIXINS_GIT=https://github.com/horizon-rust/horizon-mixins"
-          new = "MIXINS_GIT=file://$RUNNER_TEMP/horizon-mixins"
-          if source.count(old) != 1:
-              raise SystemExit("native_stage.sh no longer has its expected Mixins URL")
-          path.write_text(source.replace(old, new))
-          PY
+          echo "Verified Mixins mirror at $RUNNER_TEMP/horizon-mixins"
 
       - name: Apply the native mixins to the 1.1.1 source
         working-directory: horizon-pe
@@ -103,14 +94,24 @@ jobs:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          # native_stage.sh replaces the checkout it is building, including its own
+          # file if run from there. Execute an identical script copy from RUNNER_TEMP.
+          script_root="$RUNNER_TEMP/native-stage-script"
+          mkdir -p "$script_root/packaging"
+          cp -R packaging/android "$script_root/packaging/android"
+          cp -R packaging/ios "$script_root/packaging/ios"
+          python3 - "$script_root/packaging/ios/native_stage.sh" "$RUNNER_TEMP/horizon-mixins" <<'PY'
           from pathlib import Path
-          path = Path("packaging/ios/native_stage.sh")
-          text = path.read_text()
-          text = text.replace('echo "native_stage: the mods are in $source"', ':')
-          path.write_text(text)
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          old = "MIXINS_GIT=https://github.com/horizon-rust/horizon-mixins"
+          new = f"MIXINS_GIT=file://{sys.argv[2]}"
+          if source.count(old) != 1:
+              raise SystemExit("native_stage.sh no longer has its expected Mixins URL")
+          path.write_text(source.replace(old, new))
           PY
-          bash -x packaging/ios/native_stage.sh "$PWD" "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
+          bash -x "$script_root/packaging/ios/native_stage.sh" "$PWD" "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
 
       - name: Compile the iOS game with Veinminer
         working-directory: horizon-pe
